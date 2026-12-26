@@ -1,0 +1,284 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  runApp(const ClinicApp());
+}
+
+class ClinicApp extends StatelessWidget {
+  const ClinicApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'تنظيم العيادة',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+        useMaterial3: true,
+      ),
+      home: const Directionality(
+        textDirection: TextDirection.rtl,
+        child: AppointmentsScreen(),
+      ),
+    );
+  }
+}
+
+enum AppointmentStatus { pending, confirmed, done, cancelled }
+
+class Appointment {
+  final String id;
+  final String patientName;
+  final String phone;
+  final String timeSlot;
+  final String notes;
+  final double fee;
+  AppointmentStatus status;
+
+  Appointment({
+    required this.id,
+    required this.patientName,
+    required this.phone,
+    required this.timeSlot,
+    required this.notes,
+    required this.fee,
+    this.status = AppointmentStatus.pending,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'patientName': patientName,
+        'phone': phone,
+        'timeSlot': timeSlot,
+        'notes': notes,
+        'fee': fee,
+        'status': status.index,
+      };
+
+  factory Appointment.fromJson(Map<String, dynamic> json) => Appointment(
+        id: json['id'] as String,
+        patientName: json['patientName'] as String,
+        phone: json['phone'] as String,
+        timeSlot: json['timeSlot'] as String,
+        notes: json['notes'] as String? ?? '',
+        fee: (json['fee'] as num?)?.toDouble() ?? 0,
+        status: AppointmentStatus.values[(json['status'] as int?) ?? 0],
+      );
+}
+
+class AppointmentsScreen extends StatefulWidget {
+  const AppointmentsScreen({super.key});
+
+  @override
+  State<AppointmentsScreen> createState() => _AppointmentsScreenState();
+}
+
+class _AppointmentsScreenState extends State<AppointmentsScreen> {
+  static const _storageKey = 'clinic_appointments_v1';
+  List<Appointment> _items = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAppointments();
+  }
+
+  Future<void> _loadAppointments() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_storageKey);
+    if (raw != null) {
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      _items = decoded
+          .map((e) => Appointment.fromJson(e as Map<String, dynamic>))
+          .toList();
+    }
+    setState(() => _loading = false);
+  }
+
+  Future<void> _saveAppointments() async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(_items.map((e) => e.toJson()).toList());
+    await prefs.setString(_storageKey, encoded);
+  }
+
+  String _statusLabel(AppointmentStatus status) {
+    switch (status) {
+      case AppointmentStatus.pending:
+        return 'منتظر';
+      case AppointmentStatus.confirmed:
+        return 'مؤكد';
+      case AppointmentStatus.done:
+        return 'مكتمل';
+      case AppointmentStatus.cancelled:
+        return 'ملغى';
+    }
+  }
+
+  Color _statusColor(AppointmentStatus status) {
+    switch (status) {
+      case AppointmentStatus.pending:
+        return Colors.orange;
+      case AppointmentStatus.confirmed:
+        return Colors.blue;
+      case AppointmentStatus.done:
+        return Colors.green;
+      case AppointmentStatus.cancelled:
+        return Colors.red;
+    }
+  }
+
+  Future<void> _openAddDialog() async {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final timeCtrl = TextEditingController(text: '10:30 ص');
+    final feeCtrl = TextEditingController(text: '0');
+    final notesCtrl = TextEditingController();
+
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('إضافة موعد جديد'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'اسم المريض *'),
+              ),
+              TextField(
+                controller: phoneCtrl,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(labelText: 'رقم الهاتف'),
+              ),
+              TextField(
+                controller: timeCtrl,
+                decoration: const InputDecoration(labelText: 'الوقت (مثال: 10:30 ص)'),
+              ),
+              TextField(
+                controller: feeCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'الأجرة / الدفعة'),
+              ),
+              TextField(
+                controller: notesCtrl,
+                decoration: const InputDecoration(labelText: 'ملاحظات أو تشخيص'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (nameCtrl.text.trim().isEmpty) return;
+              Navigator.pop(ctx, true);
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+
+    if (created == true) {
+      final appt = Appointment(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        patientName: nameCtrl.text.trim(),
+        phone: phoneCtrl.text.trim(),
+        timeSlot: timeCtrl.text.trim(),
+        fee: double.tryParse(feeCtrl.text.trim()) ?? 0,
+        notes: notesCtrl.text.trim(),
+      );
+      setState(() => _items.insert(0, appt));
+      await _saveAppointments();
+    }
+  }
+
+  double get _totalCollected => _items
+      .where((a) => a.status == AppointmentStatus.done)
+      .fold(0, (sum, a) => sum + a.fee);
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('تنظيم العيادة'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Center(
+              child: Text(
+                'المحصّل: ${_totalCollected.toStringAsFixed(0)}',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _openAddDialog,
+        icon: const Icon(Icons.add),
+        label: const Text('موعد جديد'),
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _items.isEmpty
+              ? const Center(
+                  child: Text('لا توجد مواعيد بعد. اضغط "موعد جديد" للبدء.'),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: _items.length,
+                  itemBuilder: (context, index) {
+                    final item = _items[index];
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        title: Text(
+                          item.patientName,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          '${item.timeSlot} • ${item.phone.isEmpty ? "بدون هاتف" : item.phone}'
+                          '${item.notes.isEmpty ? "" : "\n${item.notes}"}',
+                        ),
+                        isThreeLine: item.notes.isNotEmpty,
+                        trailing: PopupMenuButton<AppointmentStatus>(
+                          initialValue: item.status,
+                          onSelected: (status) async {
+                            setState(() => item.status = status);
+                            await _saveAppointments();
+                          },
+                          itemBuilder: (_) => AppointmentStatus.values
+                              .map(
+                                (s) => PopupMenuItem(
+                                  value: s,
+                                  child: Text(_statusLabel(s)),
+                                ),
+                              )
+                              .toList(),
+                          child: Chip(
+                            label: Text(
+                              _statusLabel(item.status),
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                            backgroundColor: _statusColor(item.status),
+                          ),
+                        ),
+                        onLongPress: () async {
+                          setState(() => _items.removeAt(index));
+                          await _saveAppointments();
+                        },
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}
